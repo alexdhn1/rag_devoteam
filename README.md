@@ -1,101 +1,96 @@
 # RAG Reco Formation
 
-# 📘 RAG Formation Recommandations
+Pipeline **RAG (Retrieval-Augmented Generation)** qui transforme des évaluations RH courtes et imprécises en **recommandations de formation personnalisées**, à partir d'un corpus documentaire (programmes de formation, bonnes pratiques, études de cas).
 
-## 🎯 Contexte
-L’objectif de ce projet est de fournir des **recommandations de formation personnalisées** à partir :  
-- d’**évaluations incomplètes d’employés** (besoins résumés, scores),  
-- et d’un **corpus documentaire** (programmes de formation, meilleures pratiques, études de cas).  
+Projet de démonstration : données fictives, périmètre volontairement réduit, code lisible de bout en bout.
 
-La difficulté est que les évaluations sont souvent trop courtes ou imprécises pour générer directement des recommandations.  
-👉 Pour enrichir ces évaluations, nous utilisons une approche **RAG (Retrieval-Augmented Generation)**.
+## Ce que fait le pipeline
 
----
+```
+évaluations JSON ──► ingestion ──► retrieval (Qdrant + embeddings) ──► génération (LLM ou repli) ──► recommendations.json
+```
 
-## ⚙️ Architecture de la solution
+1. **Ingestion** (`rag_reco/ingest.py`) : chaque évaluation devient un objet `Evaluation` (employé, texte, score). Tokenisation minimale (minuscules + split), sans suppression de stopwords pour garder tout le contexte utile aux embeddings.
+2. **Retrieval** (`rag_reco/retriever_qdrant.py`) : le corpus est encodé avec `sentence-transformers/all-MiniLM-L6-v2` et indexé dans une collection **Qdrant** (similarité cosinus). Pour chaque évaluation, les `top_k` documents les plus proches sont renvoyés avec leur score et un extrait de 400 caractères.
+3. **Génération** (`rag_reco/generator.py`) : le besoin de l'employé et les extraits récupérés sont envoyés à un LLM (Anthropic ou OpenAI) qui produit une liste numérotée de 5 recommandations. **Sans clé API, un repli heuristique** propose les titres des documents les plus pertinents.
+4. **Sortie** : un JSON par employé avec le résumé du besoin, les recommandations et les sources (id, titre, score, URL).
 
-La solution repose sur une chaîne multi-nœuds composée de trois étapes principales :  
+## Structure
 
-1. **Ingestion & Prétraitement**
-   - Les évaluations JSON sont transformées en objets `Evaluation`.  
-   - Un tokeniseur basique découpe les textes (sans suppression de stopwords pour garder le maximum de contexte utile aux embeddings).  
-
-2. **Récupération d’informations (Retriever)**
-   - Le corpus est indexé dans une **base vectorielle Qdrant** (déployée en Docker).  
-   - Les documents sont encodés en vecteurs avec un modèle `sentence-transformers/all-MiniLM-L6-v2`.  
-   - La recherche se fait par similarité cosinus (embeddings).  
-   - Le retriever renvoie les `top_k` documents les plus pertinents (titre, extrait, URL, score).  
-
-3. **Génération de recommandations**
-   - Les informations récupérées sont fusionnées avec l’évaluation de l’employé.  
-   - Deux backends possibles :  
-     - **OpenAI GPT** (`gpt-4o-mini`)  
-     - **Anthropic Claude** (`claude-3-sonnet-20240229`)  
-   - En l’absence de clé API, un **fallback heuristique** propose simplement les titres des documents les plus pertinents.  
-   - La sortie est post-traitée pour garantir une liste **de 5 recommandations claires et concises**, numérotées, sans phrases d’intro.  
-
----
-
-## 📂 Structure du projet
-
-
+```
 rag_devoteam/
-│
 ├── rag_reco/
-│ ├── ingest.py # Chargement et prétraitement des évaluations
-│ ├── retriever_qdrant.py # Retriever basé sur Qdrant + embeddings
-│ ├── generator.py # Génération (LLM ou fallback heuristique)
-│ ├── pipeline.py # Chaîne end-to-end (ingest → retrieve → generate)
-│ ├── data_models.py # Modèles Pydantic (Evaluation, Document, etc.)
-│ └── cli.py # Interface CLI pour exécuter la pipeline
-│
-├── tests/ # Tests unitaires
-├── sample_data/ # Données JSON d’exemple
-└── README.md # Documentation du projet
+│   ├── cli.py               # point d'entrée : python -m rag_reco.cli
+│   ├── pipeline.py          # enchaînement ingest → retrieve → generate
+│   ├── ingest.py            # chargement des évaluations
+│   ├── retriever_qdrant.py  # indexation + recherche vectorielle (Qdrant)
+│   ├── generator.py         # appel LLM (Anthropic / OpenAI) ou repli heuristique
+│   └── data_models.py       # dataclasses Evaluation, Document, RetrievedChunk, Recommendation
+├── tests/                   # pytest (le retriever et le pipeline nécessitent Qdrant lancé)
+├── testtechniquerag/        # données d'exemple : employee.json, formation.json, énoncé PDF
+├── docker-compose.yml       # Qdrant 1.10 (ports 6333 / 6334)
+└── requirements.txt
+```
 
+## Lancer le projet
 
+```bash
+# 1. Dépendances (Python 3.10+)
+pip install -r requirements.txt
 
----
+# 2. Qdrant en local
+docker compose up -d
 
-## 🚀 Utilisation
+# 3. Pipeline sans LLM (repli heuristique, aucune clé nécessaire)
+python -m rag_reco.cli \
+  --evaluations testtechniquerag/employee.json \
+  --corpus testtechniquerag/formation.json \
+  --out recommendations.json
 
-### 1. Préparer l’environnement
-    pip install -r requirements.txt
-    $env:ANTHROPIC_API_KEY="api_key"
+# 4. Pipeline avec Claude
+export ANTHROPIC_API_KEY="..."
+python -m rag_reco.cli \
+  --provider anthropic --llm_model claude-opus-5 \
+  --evaluations testtechniquerag/employee.json \
+  --corpus testtechniquerag/formation.json
+```
 
+Options : `--top_k` (5 par défaut), `--provider none|openai|anthropic`, `--llm_model` (nom du modèle transmis tel quel au fournisseur), `--out`.
 
-### 2. Lancer Qdrant (Docker)
-    docker compose up -d
+Pour le backend OpenAI : `pip install openai` et `OPENAI_API_KEY` dans l'environnement.
 
-### 3. Exécuter la pipeline
-    python -m rag_reco.cli --provider anthropic --llm_model claude-3-sonnet-20240229 --evaluations sample_data/employee.json --corpus sample_data/formation.json 
-claude-3-7-sonnet-20250219
+### Format des données
 
+```jsonc
+// évaluations
+[{ "employe": "Marie Dupont", "evaluation": "Besoins de renforcer la gestion de projet…", "score": 70 }]
 
+// corpus
+[{ "content": "Ce programme de formation…", "type": "programme de formation", "source": "https://…/gestion-projet" }]
+```
 
+Le corpus accepte aussi les clés `contenu`, `titre`, `id`/`doc_id`, `url`, `tags`. Sans `titre`, le titre est construit à partir de `type` et de la fin de l'URL.
 
-## ✅ Choix d’implémentation
+## Tests
 
-- **Vector DB (Qdrant)**  
-  - Externalisée en Docker pour une séparation claire des responsabilités.  
-  - Utilisation de la similarité cosinus sur embeddings modernes afin de capturer le sens des textes au-delà des simples mots-clés.  
+```bash
+pip install pytest
+docker compose up -d      # requis par test_retriever et test_pipeline
+pytest
+```
 
-- **Embeddings**  
-  - Modèle `sentence-transformers/all-MiniLM-L6-v2`, choisi pour son compromis entre rapidité d’exécution et qualité sémantique.  
+`test_generator` et `test_ingest` tournent sans Qdrant ni clé API.
 
-- **LLM Providers**  
-  - Support de deux backends : **OpenAI GPT** et **Anthropic Claude**.  
-  - Architecture extensible permettant d’ajouter facilement d’autres modèles à l’avenir.  
-  - Fallback heuristique si aucune clé API n’est fournie : les recommandations sont générées directement à partir des titres du corpus.  
+## Choix d'implémentation
 
-- **Post-traitement**  
-  - Nettoyage de la sortie du LLM avec la fonction `_parse_recommendations`.  
-  - Suppression des phrases d’introduction inutiles (ex. “Voici 5 recommandations …”).  
-  - Fusion automatique du titre et de l’explication pour produire une recommandation cohérente et concise.  
-  - Garantie de toujours obtenir **exactement 5 recommandations** pour homogénéité des résultats.  
+- **Qdrant externalisé en Docker** plutôt qu'un index en mémoire : séparation des responsabilités, et la même collection peut être réutilisée par d'autres services.
+- **Embeddings `all-MiniLM-L6-v2`** : bon compromis rapidité / qualité sémantique pour un corpus court en français.
+- **Repli sans LLM** : le pipeline reste exécutable et testable sans clé API, ce qui simplifie la CI et les démonstrations.
+- **Post-traitement de la sortie LLM** (`_parse_recommendations`) : suppression des phrases d'introduction, regroupement des lignes de continuation, troncature à 5 éléments pour une sortie homogène.
+- **Modules indépendants** : chaque étape peut être remplacée (reranking par cross-encoder, chunking de documents longs, filtres par métadonnées) sans toucher aux autres.
 
-- **Extensibilité**  
-  - Code organisé en modules indépendants (`ingest`, `retriever`, `generator`, `pipeline`).  
-  - Chaque composant peut être remplacé ou amélioré facilement (ex. ajout de reranking avec un cross-encoder, filtres contextuels, ou gestion du chunking de documents longs). 
-  
-   
+## Limites connues
+
+- La collection Qdrant est recréée à chaque exécution (`recreate_collection`) : pas de persistance de l'index entre deux runs.
+- La requête envoyée au retriever est le texte brut de l'évaluation, sans reformulation.
+- Aucune évaluation quantitative de la qualité du retrieval n'est incluse.
